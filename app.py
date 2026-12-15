@@ -11,6 +11,154 @@ st.set_page_config(
     initial_sidebar_state="expanded"
 )
 
+import http.client
+import json
+import re
+from uuid import UUID
+
+
+class PSTError(Exception):
+    pass
+
+
+def pst_api(path, body=None, token=None, prefer=None):
+    url = str(st.secrets.get("SUPABASE_URL", "")).strip().rstrip("/")
+    key = str(st.secrets.get("SUPABASE_KEY", "")).strip()
+    if not re.fullmatch(r"https://[a-z0-9]{20}\.supabase\.co", url) or not key.startswith("sb_publishable_"):
+        raise PSTError("Check SUPABASE_URL and the publishable SUPABASE_KEY in Streamlit Secrets.")
+    headers = {"apikey": key, "Content-Type":"application/json"}
+    if token:
+        headers["Authorization"] = "Bearer " + token
+    if prefer:
+        headers["Prefer"] = prefer
+    conn = http.client.HTTPSConnection(url[8:], timeout=15)
+    try:
+        conn.request("GET" if body is None else "POST", path,
+                     None if body is None else json.dumps(body), headers)
+        resp = conn.getresponse()
+        raw = resp.read()
+        if resp.status == 429:
+            raise PSTError("Too many requests. Wait a few minutes before trying again.")
+        if resp.status == 401 and token:
+            raise PSTError("Session expired. Sign out and sign in again.")
+        if resp.status == 401:
+            raise PSTError("Check the project URL and publishable key in Streamlit Secrets.")
+        if resp.status >= 300:
+            if path.startswith("/auth/v1/token?grant_type=password"):
+                raise PSTError("Check your email and password and confirm your email before signing in.")
+            if path.endswith("/signup"):
+                raise PSTError("Registration failed. Check the email and password or try signing in.")
+            raise PSTError(f"Supabase request failed (HTTP {resp.status}). Check the database setup or sign in again.")
+        return json.loads(raw) if raw else None
+    except (OSError, http.client.HTTPException, ValueError):
+        raise PSTError("Could not confirm the Supabase response. Check your connection and project URL.") from None
+    finally:
+        conn.close()
+
+
+def pst_clear():
+    for k in list(st.session_state):
+        if k.startswith("pst_"):
+            del st.session_state[k]
+
+
+def pst_login():
+    st.markdown("""<div style="padding:28px;border-radius:18px;background:linear-gradient(115deg,#112548,#106559);color:white">
+    <small>FAZAL AI MATHS TUTOR</small><h1 style="color:white">KPK PST Preparation</h1>
+    Keep your practice results and revisit missed questions across devices.</div>""",unsafe_allow_html=True)
+    st.caption("Five-question demo · AI-generated practice only")
+    signin, register = st.tabs(["Sign in", "Create account"])
+    with signin, st.form("pst_login", clear_on_submit=True):
+        email = st.text_input("Email", key="pst_email").strip()
+        password = st.text_input("Password", type="password", key="pst_password")
+        if st.form_submit_button("Sign in",type="primary"):
+            if not email or not password:
+                st.warning("Enter both email and password.")
+            else:
+                try:
+                    data = pst_api("/auth/v1/token?grant_type=password",dict(email=email,password=password))
+                    st.session_state.pst_auth = data
+                    st.rerun()
+                except PSTError as e:
+                    st.error(str(e))
+    with register, st.form("pst_signup", clear_on_submit=True):
+        name = st.text_input("Full name",max_chars=100).strip()
+        address = st.text_input("Email address").strip()
+        first = st.text_input("New password", type="password",help="Use at least 10 characters.")
+        second = st.text_input("Confirm password",type="password")
+        if st.form_submit_button("Create account",type="primary"):
+            if not name or "@" not in address or len(first)<10 or first!=second:
+                st.warning("Enter your name, email and matching passwords of at least 10 characters.")
+            else:
+                try:
+                    pst_api("/auth/v1/signup",dict(email=address,password=first,data={"full_name":name}))
+                    st.success("Check your inbox and spam folder for a confirmation link. If already registered, sign in.")
+                except PSTError as e:
+                    st.error(str(e))
+
+
+def pst_account():
+    state = st.session_state
+    auth = state.get("pst_auth")
+    if not auth:
+        pst_login()
+        st.stop()
+    if st.sidebar.button("Sign out"):
+        try:
+            pst_api("/auth/v1/logout?scope=local",{},auth["access_token"])
+        except PSTError:
+            state["logout_notice"] = True
+        pst_clear()
+        st.rerun()
+    try:
+        if auth["expires_at"] <= time.time()+90:
+            auth = pst_api("/auth/v1/token?grant_type=refresh_token",{"refresh_token":auth["refresh_token"]})
+            if auth["user"]["id"] != state.pst_auth["user"]["id"]:
+                raise PSTError("Account changed. Sign out and try again.")
+            state.pst_auth = auth
+        uid = str(UUID(auth["user"]["id"]))
+        token = auth["access_token"]
+        if "pst_name" not in state:
+            rows = pst_api("/rest/v1/student_profiles?select=full_name&id=eq."+uid,token=token)
+            if rows:
+                name = rows[0]["full_name"]
+            else:
+                name = str((auth["user"].get("user_metadata") or {}).get("full_name","")).strip()[:100] or "Student"
+                pst_api("/rest/v1/student_profiles",dict(id=uid,full_name=name),token,"return=minimal")
+            state.pst_name = name
+        st.sidebar.text(state.pst_name)
+        if "pst_runs" not in state:
+            runs = []
+            offset = 0
+            while True:
+                rows = pst_api("/rest/v1/pst_attempts?select=answers&student_id=eq."+uid+
+                    "&test_code=eq.PST_DEMO_V1&order=submitted_at.asc,id.asc&limit=500&offset="+str(offset),token=token)
+                if not rows:
+                    break
+                for row in rows:
+                    obj = row["answers"]
+                    if isinstance(obj,dict) and obj and all(k in {"0","1","2","3","4"} and
+                        (v is None or (type(v) is int and 0<=v<=3)) for k,v in obj.items()):
+                        runs.append({int(k):obj[k] for k in sorted(obj)})
+                    else:
+                        st.warning("An incompatible demo attempt was skipped.")
+                offset += len(rows)
+                if len(rows)<500:
+                    break
+            state.pst_runs = runs
+        if st.sidebar.button("Reload history"):
+            state.pop("pst_runs",None)
+            st.rerun()
+    except PSTError as e:
+        st.error(str(e))
+        if st.button("Try again"):
+            st.rerun()
+        st.stop()
+    except (KeyError,TypeError,ValueError):
+        st.error("Unexpected account response. Sign out and try again.")
+        st.stop()
+
+
 def pst_demo():
     bank = [
         ("Maths", "What is 15% of 200?", ["15","20","30","45"], 2, "0.15 × 200 = 30."),
@@ -50,7 +198,7 @@ def pst_demo():
     </style>""",unsafe_allow_html=True)
     st.markdown(f"""<div class="pst-top"><small>KPK PST PREPARATION · DEMO</small>
     <h1>{page}</h1>AI-generated practice questions only. No official exam papers.</div>""",unsafe_allow_html=True)
-    st.caption("This session only · Refreshing may clear your results.")
+    st.caption("Signed in · Results are saved to your account. After refreshing, sign in again.")
     if page in (pages[0], pages[3], pages[6]):
         stats = [("Attempts",len(runs)),("Overall accuracy",accuracy),("Correct / total",f"{correct} / {total}"),("To retry",missed if runs else "—")]
         cards = "".join(f'<div class="pst-stat">{label}<strong>{value}</strong></div>' for label,value in stats)
@@ -108,6 +256,14 @@ def pst_demo():
                 choice = st.radio(f"{n}. {subject} · {q}", opts, index=None, key=f"{page}-{len(runs)}-{i}")
                 answers[i] = opts.index(choice) if choice is not None else None
             if st.form_submit_button("Submit demo", type="primary"):
+                try:
+                    pst_api("/rest/v1/pst_attempts", {
+                        "attempt_type":"mistakes" if page==pages[5] else "practice",
+                        "answers":answers}, st.session_state.pst_auth["access_token"], "return=minimal")
+                except PSTError as e:
+                    st.error(str(e))
+                    st.warning("Save unconfirmed. Reload history before submitting again.")
+                    return
                 runs.append(answers)
                 st.session_state.pst_submitted = True
                 st.rerun()
@@ -131,6 +287,9 @@ def pst_demo():
 
 
 if st.sidebar.radio("Section", ["AI Maths Tutor", "KPK PST Preparation"]) == "KPK PST Preparation":
+    if st.session_state.pop("logout_notice",False):
+        st.warning("Signed out locally. Server sign-out could not be confirmed.")
+    pst_account()
     if st.session_state.pop("pst_submitted", False):
         st.session_state.pst_page = "My Results"
     pst_demo()
