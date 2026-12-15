@@ -159,6 +159,83 @@ def pst_account():
         st.stop()
 
 
+import csv
+import io
+import datetime as dt
+import unicodedata
+
+PST_FIELDS = "question_id,test_no,sequence_no,agency,paper_date,paper_year,booklet,original_no,subject,question_text,image_ref,option_a,option_b,option_c,option_d,correct_answer,explanation,source_reference,key_reference,permission_reference,source_type,verification_status".split(",")
+
+
+def pst_parse(raw):
+    if len(raw)>5_000_000:
+        raise ValueError("Use a CSV of at most 5 MB.")
+    data = csv.DictReader(io.StringIO(raw.decode("utf-8-sig"), newline=""), strict=True)
+    if data.fieldnames != PST_FIELDS:
+        raise ValueError("Keep the exact template headers and order.")
+    def norm(value):
+        return " ".join(unicodedata.normalize("NFKC",value).casefold().split())
+    seen = set()
+    batch = []
+    for n,r in enumerate(data,2):
+        if n>1501 or None in r or any(v is None or chr(0) in v for v in r.values()):
+            raise ValueError(f"Row {n} · Check CSV structure and 1,500-row limit.")
+        r = {k:v.strip() for k,v in r.items()}
+        missing = [k for k,v in r.items() if not v and k!="image_ref"]
+        if missing:
+            raise ValueError(f"Row {n} · Missing {', '.join(missing)}")
+        try:
+            day = dt.date.fromisoformat(r['paper_date'])
+            for k in ('test_no','sequence_no','paper_year','original_no'):
+                r[k] = int(r[k])
+        except ValueError:
+            raise ValueError(f"Row {n} · Use YYYY-MM-DD and whole numbers.") from None
+        if not (day.isoformat()==r['paper_date'] and 2017<=day.year<=2026 and day.year==r['paper_year']
+                and day<=dt.date.today() and 1<=r['test_no']<=15 and 1<=r['sequence_no']<=100 and r['original_no']>0):
+            raise ValueError(f"Row {n} · Check paper date, year and numbering.")
+        if (r['agency'] not in ('ETEA','NTS') or r['source_type']!='ORIGINAL' or r['verification_status']!='VERIFIED'):
+            raise ValueError(f"Row {n} · Only verified original ETEA or NTS questions are accepted.")
+        if r['correct_answer'] not in list("ABCD") or len({norm(r['option_'+k]) for k in 'abcd'})!=4:
+            raise ValueError(f"Row {n} · Use four distinct options and one answer letter A–D.")
+        ids = [('id',r['question_id']),('text',norm(r['question_text'])),('slot',r['test_no'],r['sequence_no']),
+               ('source',r['agency'],day,norm(r['booklet']),r['original_no'])]
+        for item in ids:
+            if item in seen:
+                raise ValueError(f"Row {n} · Duplicate {item[0]}.")
+            seen.add(item)
+        batch.append(r)
+    if not batch:
+        raise ValueError("Template is empty.")
+    return batch
+
+
+def pst_bank_panel():
+    st.header("Original papers · Private intake")
+    st.caption("Nothing uploaded here is published. Compare each answer with the matching booklet and final key.")
+    st.download_button("Download CSV template", (",".join(PST_FIELDS)+"\r\n").encode("utf-8-sig"),"PST_bank.csv","text/csv")
+    f = st.file_uploader("Choose a UTF-8 CSV",type="csv",key="pst_source")
+    if not f:
+        return
+    try:
+        raw = f.getvalue()
+        rows = pst_parse(raw)
+    except (ValueError, csv.Error) as e:
+        st.error(str(e))
+        return
+    st.write(f"{len(rows)} rows passed format checks. These checks cannot verify authenticity or permission.")
+    st.dataframe(rows[:10])
+    import hashlib
+    digest = hashlib.sha256(raw).hexdigest()
+    ok = st.checkbox("I checked each original booklet, final key and permission for online reuse.",key="pst_ack_"+digest)
+    if st.button("Stage privately",disabled=not ok):
+        try:
+            count = pst_api("/rest/v1/rpc/pst_stage_v1", {"batch":rows}, st.session_state.pst_auth["access_token"])
+            st.success(f"{count} questions staged privately. No tests published.")
+        except PSTError as e:
+            st.error(str(e))
+            st.info("Check for existing IDs, stems or occupied slots before trying again.")
+
+
 def pst_demo():
     bank = [
         ("Maths", "What is 15% of 200?", ["15","20","30","45"], 2, "0.15 × 200 = 30."),
@@ -292,6 +369,14 @@ if st.sidebar.radio("Section", ["AI Maths Tutor", "KPK PST Preparation"]) == "KP
     pst_account()
     if st.session_state.pop("pst_submitted", False):
         st.session_state.pst_page = "My Results"
+    if "pst_admin" not in st.session_state:
+        try:
+            st.session_state.pst_admin = pst_api("/rest/v1/rpc/pst_bank_admin",{},st.session_state.pst_auth["access_token"]) is True
+        except PSTError:
+            st.session_state.pst_admin = False
+    if st.session_state.pst_admin and st.sidebar.checkbox("Question bank admin", key="pst_open_bank"):
+        pst_bank_panel()
+        st.stop()
     pst_demo()
     st.stop()
 
