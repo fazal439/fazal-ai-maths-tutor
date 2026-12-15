@@ -22,19 +22,71 @@ def pst_demo():
     pages = ["PST Dashboard", "Past Papers", "Practice Tests", "My Results",
              "Review Previous Tests", "Practice My Mistakes", "Performance Analytics"]
     page = st.sidebar.radio("PST menu", pages, key="pst_page")
-    st.title("KPK PST Preparation")
-    st.caption("DEVELOPMENT DEMO  ·  AI-generated practice only  ·  No official paper questions")
-    st.header(page)
     runs = st.session_state.setdefault("pst_runs", [])
-    st.caption("Results last only for this browser session. Refreshing may clear them.")
+    total = sum(map(len, runs))
+    correct = sum(a == bank[i][3] for run in runs for i,a in run.items())
+    latest = {i:a for run in runs for i,a in run.items()}
+    missed = sum(a != bank[i][3] for i,a in latest.items())
+    accuracy = f"{100*correct/total:g}%" if total else "—"
+    if total:
+        accuracy = f"{round(100*correct/total,1):g}%"
+    st.markdown("""
+    <style>
+    .block-container{max-width:1100px;padding-top:4.5rem}
+    .pst-top{background:radial-gradient(circle at 95% 120%,#177e85,transparent 48%),#112548;color:white;padding:clamp(18px,4vw,36px);border-radius:18px}
+    .pst-top small{color:#99f6e4;font-weight:700;letter-spacing:1.4px}
+    .pst-top h1{font-size:clamp(24px,4vw,36px);color:white;padding:10px 0}
+    .pst-stats{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin:6px 0}
+    .pst-stat{padding:16px;border-radius:14px;background:#edf4ff;color:#164788;font-size:14px}
+    .pst-stat:nth-child(2){background:#e1f7f0;color:#076653}
+    .pst-stat:nth-child(3){background:#f2efff;color:#5235a1}
+    .pst-stat:nth-child(4){background:#fff3dc;color:#884700}
+    .pst-stat strong{display:block;font-size:26px;margin-top:6px}
+    .pst-row{margin:0 0 16px}.pst-row b{float:right}
+    .pst-track{background:#dae4ef;height:9px;border-radius:8px;margin-top:7px}
+    .pst-track div{height:100%;background:#0a9384;border-radius:8px}
+    .stButton button[kind=primary]{background:#106559;border-color:#106559;color:white}
+    @media(max-width:720px){.pst-stats{grid-template-columns:1fr 1fr}.pst-stat{padding:12px}}
+    </style>""",unsafe_allow_html=True)
+    st.markdown(f"""<div class="pst-top"><small>KPK PST PREPARATION · DEMO</small>
+    <h1>{page}</h1>AI-generated practice questions only. No official exam papers.</div>""",unsafe_allow_html=True)
+    st.caption("This session only · Refreshing may clear your results.")
+    if page in (pages[0], pages[3], pages[6]):
+        stats = [("Attempts",len(runs)),("Overall accuracy",accuracy),("Correct / total",f"{correct} / {total}"),("To retry",missed if runs else "—")]
+        cards = "".join(f'<div class="pst-stat">{label}<strong>{value}</strong></div>' for label,value in stats)
+        st.markdown(f'<div class="pst-stats">{cards}</div>',unsafe_allow_html=True)
+        st.caption("Accuracy counts all attempts, including retries and blanks. To retry counts only your latest missed answers.")
+    def subject_chart():
+        st.subheader("Accuracy by subject")
+        rows = []
+        for i,(subject,*_) in enumerate(bank):
+            values = [run[i] == bank[i][3] for run in runs if i in run]
+            if values:
+                pct = round(100*sum(values)/len(values),1)
+                rows.append(f'<div class="pst-row"><b>{pct:g}%</b>{subject} · {sum(values)}/{len(values)}<div class="pst-track"><div style="width:{pct}%"></div></div></div>')
+        st.markdown("".join(rows),unsafe_allow_html=True)
     def navigate(dest):
         st.session_state.pst_page = dest
     def score(run):
         return sum(a == bank[i][3] for i,a in run.items())
     if page == pages[0]:
-        st.metric("Demo attempts", len(runs))
-        st.write("5 questions · Untimed · 1 mark each · No negative marking")
-        st.button("Open practice test", type="primary", on_click=navigate, args=(pages[2],))
+        st.subheader("Your next step")
+        if missed:
+            st.write(f"Revisit {missed} missed question(s) or start a fresh five-question test.")
+        elif runs:
+            st.success("All caught up. Your latest answer to each question is correct.")
+        else:
+            st.write("Start with five questions across five subjects. Take as long as you need.")
+        a,b = st.columns(2)
+        a.button("Open practice test", type="primary", on_click=navigate, args=(pages[2],))
+        if missed:
+            b.button("Practice my mistakes", on_click=navigate, args=(pages[5],))
+        elif runs:
+            b.button("Review answers", on_click=navigate, args=(pages[4],))
+        if runs:
+            subject_chart()
+        else:
+            st.caption("1 mark per correct answer · No negative marking")
     elif page == pages[1]:
         year = st.selectbox("Paper year", range(2026,2016,-1))
         st.info(f"No verified papers have been added for {year}.")
@@ -46,7 +98,7 @@ def pst_demo():
                 latest.update(run)
             ids = [i for i in latest if latest[i] != bank[i][3]]
             if not ids:
-                st.info("No missed questions yet. Try the demo under Practice Tests.")
+                st.info("All caught up. No mistakes left to practise." if runs else "Try the demo under Practice Tests.")
                 return
         st.write(f"Untimed demo · {len(ids)} questions · Blank answers earn 0 marks.")
         answers = {}
@@ -75,11 +127,7 @@ def pst_demo():
                 st.write("Correct answer", opts[right])
                 st.caption(why)
     else:
-        st.caption("Includes retries and skipped questions.")
-        for i,(subject,*_) in enumerate(bank):
-            values = [run[i] == bank[i][3] for run in runs if i in run]
-            if values:
-                st.progress(sum(values)/len(values), text=f"{subject} · {sum(values)}/{len(values)} correct")
+        subject_chart()
 
 
 if st.sidebar.radio("Section", ["AI Maths Tutor", "KPK PST Preparation"]) == "KPK PST Preparation":
