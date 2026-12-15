@@ -10,6 +10,84 @@ st.set_page_config(
     layout="wide",
     initial_sidebar_state="expanded"
 )
+
+def pst_demo():
+    bank = [
+        ("Maths", "What is 15% of 200?", ["15","20","30","45"], 2, "0.15 × 200 = 30."),
+        ("English", "Choose the plural of child.", ["Children","Childs","Childes","Child"], 0, "Child has the irregular plural children."),
+        ("Science", "Which organ pumps blood around the body?", ["Liver","Heart","Lung","Kidney"], 1, "The heart contracts to circulate blood."),
+        ("Urdu", "لفظ روشن کا متضاد کیا ہے؟", ["صاف","سفید","چمکدار","تاریک"], 3, "روشن کا متضاد تاریک ہے۔"),
+        ("Pedagogy", "Which activity checks understanding during a lesson?", ["Annual exam","Attendance count","A quick quiz with feedback","Final grade"], 2, "A quick quiz helps the teacher adjust the lesson immediately."),
+    ]
+    pages = ["PST Dashboard", "Past Papers", "Practice Tests", "My Results",
+             "Review Previous Tests", "Practice My Mistakes", "Performance Analytics"]
+    page = st.sidebar.radio("PST menu", pages, key="pst_page")
+    st.title("KPK PST Preparation")
+    st.caption("DEVELOPMENT DEMO  ·  AI-generated practice only  ·  No official paper questions")
+    st.header(page)
+    runs = st.session_state.setdefault("pst_runs", [])
+    st.caption("Results last only for this browser session. Refreshing may clear them.")
+    def navigate(dest):
+        st.session_state.pst_page = dest
+    def score(run):
+        return sum(a == bank[i][3] for i,a in run.items())
+    if page == pages[0]:
+        st.metric("Demo attempts", len(runs))
+        st.write("5 questions · Untimed · 1 mark each · No negative marking")
+        st.button("Open practice test", type="primary", on_click=navigate, args=(pages[2],))
+    elif page == pages[1]:
+        year = st.selectbox("Paper year", range(2026,2016,-1))
+        st.info(f"No verified papers have been added for {year}.")
+    elif page in (pages[2], pages[5]):
+        ids = list(range(len(bank)))
+        if page == pages[5]:
+            latest = {}
+            for run in runs:
+                latest.update(run)
+            ids = [i for i in latest if latest[i] != bank[i][3]]
+            if not ids:
+                st.info("No missed questions yet. Try the demo under Practice Tests.")
+                return
+        st.write(f"Untimed demo · {len(ids)} questions · Blank answers earn 0 marks.")
+        answers = {}
+        with st.form(f"demo-{page}-{len(runs)}"):
+            for n,i in enumerate(ids,1):
+                subject,q,opts,_,_ = bank[i]
+                choice = st.radio(f"{n}. {subject} · {q}", opts, index=None, key=f"{page}-{len(runs)}-{i}")
+                answers[i] = opts.index(choice) if choice is not None else None
+            if st.form_submit_button("Submit demo", type="primary"):
+                runs.append(answers)
+                st.session_state.pst_submitted = True
+                st.rerun()
+    elif not runs:
+        st.info("Submit a demo test to see your results here.")
+    elif page == pages[3]:
+        for n,run in reversed(list(enumerate(runs,1))):
+            st.write(f"Attempt {n} · {score(run)}/{len(run)} · Skipped {list(run.values()).count(None)}")
+        st.button("Review answers", on_click=navigate, args=(pages[4],))
+    elif page == pages[4]:
+        num = st.selectbox("Attempt", range(len(runs),0,-1))
+        for i,a in runs[num-1].items():
+            subject,q,opts,right,why = bank[i]
+            with st.container(border=True):
+                st.write(q)
+                st.write("Your answer", opts[a] if a is not None else "Skipped")
+                st.write("Correct answer", opts[right])
+                st.caption(why)
+    else:
+        st.caption("Includes retries and skipped questions.")
+        for i,(subject,*_) in enumerate(bank):
+            values = [run[i] == bank[i][3] for run in runs if i in run]
+            if values:
+                st.progress(sum(values)/len(values), text=f"{subject} · {sum(values)}/{len(values)} correct")
+
+
+if st.sidebar.radio("Section", ["AI Maths Tutor", "KPK PST Preparation"]) == "KPK PST Preparation":
+    if st.session_state.pop("pst_submitted", False):
+        st.session_state.pst_page = "My Results"
+    pst_demo()
+    st.stop()
+
 client = genai.Client(api_key=st.secrets["GEMINI_API_KEY"])
 st.markdown("""
 <style>
