@@ -236,6 +236,115 @@ def pst_bank_panel():
             st.info("Check for existing IDs, stems or occupied slots before trying again.")
 
 
+def exam_call(op, paper=0, item=0, val=""):
+    return pst_api("/rest/v1/rpc/pst_exam_v1",dict(op=op,paper=paper,item=item,val=val),
+                   st.session_state.pst_auth["access_token"])
+
+
+@st.fragment(run_every=1)
+def exam_clock(start,seconds):
+    left = max(0,seconds-int(time.monotonic()-start))
+    if left==0:
+        st.rerun()
+    show = st.error if left<=300 else st.warning if left<=600 else st.info
+    show(f"Time left  ·  {left//60:02d}:{left%60:02d}   —   Answers save as you select them.")
+
+
+def exam_page():
+    s = st.session_state
+    st.markdown('<div style="background:linear-gradient(115deg,#10244b,#116b68);padding:22px;color:white;border-radius:16px"><small>KPK PST &nbsp; / &nbsp; ORIGINAL PAPERS</small><h2 style="color:white;padding:5px 0">Timed practice</h2>100 questions &nbsp; · &nbsp; 60 minutes &nbsp; · &nbsp; 1 mark each</div>',unsafe_allow_html=True)
+    def go(n=0,i=1):
+        s.pst_exam=n
+        s.pst_item=i
+        s.pop("pst_confirm",None)
+        st.rerun()
+    n=s.get("pst_exam",0)
+    if not n:
+        tests=exam_call("list")
+        if all(x["state"]=="Unpublished" for x in tests):
+            st.info("No verified sets have been released yet. The five-question demo is available separately.")
+        st.caption("No negative marking. Each first score is final. The timer continues after you leave. Submit each test to unlock the next released set.")
+        for x in tests:
+            j=x["number"]
+            state=x["state"]
+            a,b,c,d=st.columns([1,2,2,2])
+            a.write(f"**{j:02d}**")
+            b.write(state)
+            c.write("—" if x["score"] is None else f'{x["score"]}/100 · {x["score"]}%')
+            action={"Available":"Start test","In Progress":"Resume","Completed":"👁 Review"}.get(state)
+            if action and d.button(action,key=f"pst_open_{j}"):
+                exam_call("start",j)
+                go(j)
+        return
+    if st.button("← All 15 tests"):
+        go()
+    pending=s.get("pst_pending")
+    if pending and pending[1]!=n:
+        s.pop("pst_pending")
+        pending=None
+    tick=time.monotonic()
+    data=exam_call(*pending) if pending else exam_call("view",n)
+    s.pop("pst_pending",None)
+    ans,flags,qs=data["answers"],data["flags"],data["questions"]
+    st.subheader(f"Test {n:02d}")
+    if data["finished"]:
+        score=data["score"]
+        used=int(data["used"])
+        st.text(s.pst_name)
+        st.success(f"{score}/100 marks · {score}% · Correct {score} · Wrong {len(ans)-score} · Unanswered {100-len(ans)}")
+        st.caption(f"Time used {used//60:02d}:{used%60:02d} · Completed {data['finished']} (server time)")
+        mode=st.selectbox("Review",["All","Correct","Wrong","Unattempted"])
+        for j,row in enumerate(qs,1):
+            selected=ans.get(str(j))
+            result="Unattempted" if not selected else "Correct" if selected==row["key"] else "Wrong"
+            if mode not in ("All",result):
+                continue
+            with st.expander(f"{j} · {row['subject']} · {result}"):
+                st.write(row["q"])
+                for letter,opt in zip("ABCD",row["options"]):
+                    render=st.success if row["key"]==letter else st.error if selected==letter else st.write
+                    render(f"{letter}. {opt}")
+                st.write(f"Your answer {selected or '—'} · Key {row['key']}")
+                st.write(row["why"])
+                st.text(f"{row['source']} · {row['booklet']} · Q{row['original']}")
+        return
+    exam_clock(tick,int(data["seconds"]))
+    i=s.get("pst_item",1)
+    row=qs[i-1]
+    k=str(i)
+    st.caption(f"Answered {len(ans)} · Unanswered {100-len(ans)} · For review {len(flags)}")
+    st.write(f"**Question {i} of 100 · {row['subject']}**")
+    st.write(row["q"])
+    for letter,opt in zip("ABCD",row["options"]):
+        if st.button(f"{letter}. {opt}",key=f"pst_opt_{n}_{i}_{letter}",type="primary" if ans.get(k)==letter else "secondary",use_container_width=True):
+            s.pst_pending=("answer",n,i,letter)
+            go(n,i)
+    st.caption("Saved answer · "+ans.get(k,"None"))
+    a,b,c,d=st.columns(4)
+    if a.button("Previous",disabled=i==1):go(n,i-1)
+    if b.button("Next",disabled=i==100):go(n,i+1)
+    if c.button("Unmark" if k in flags else "Mark for review"):
+        s.pst_pending=("flag",n,i,"no" if k in flags else "yes")
+        go(n,i)
+    if d.button("Clear answer",disabled=k not in ans):
+        s.pst_pending=("answer",n,i,"")
+        go(n,i)
+    with st.expander("Question navigator · 1–100"):
+        st.caption("🔵 Current   🟢 Answered   ⚪ Blank   🟡 Review")
+        for start in range(1,101,5):
+            for col,j in zip(st.columns(5),range(start,start+5)):
+                mark="🔵" if j==i else "🟡" if str(j) in flags else "🟢" if str(j) in ans else "⚪"
+                if col.button(f"{mark} {j}",key=f"pst_jump_{n}_{j}"):go(n,j)
+    if st.button("Submit test"):
+        s.pst_confirm=True
+    if s.get("pst_confirm"):
+        st.warning(f"{100-len(ans)} unanswered. Your score will be final.")
+        if st.button("Confirm submission",type="primary"):
+            exam_call("submit",n)
+            go(n)
+        if st.button("Keep working"):go(n,i)
+
+
 def pst_demo():
     bank = [
         ("Maths", "What is 15% of 200?", ["15","20","30","45"], 2, "0.15 × 200 = 30."),
@@ -376,8 +485,31 @@ if st.sidebar.radio("Section", ["AI Maths Tutor", "KPK PST Preparation"]) == "KP
             st.session_state.pst_admin = False
     if st.session_state.pst_admin and st.sidebar.checkbox("Question bank admin", key="pst_open_bank"):
         pst_bank_panel()
+        st.divider()
+        st.subheader("Release a complete test")
+        release_no = st.selectbox("Test number",range(1,16))
+        if st.checkbox("I reviewed all 100 text questions, final keys and online permissions. Release this set to eligible students.",key=f"pst_release_{release_no}"):
+            if st.button("Publish verified set"):
+                try:
+                    exam_call("release",release_no)
+                    st.success("Set released.")
+                except PSTError as e:
+                    st.error(str(e))
+                    st.caption("Requires 100 verified text questions without image references.")
         st.stop()
-    pst_demo()
+    if st.sidebar.radio("Practice mode",["Five-question demo","Timed tests · 15 sets"],key="pst_mode")=="Timed tests · 15 sets":
+        try:
+            exam_page()
+        except PSTError as e:
+            st.error(str(e))
+            st.warning("Action unconfirmed. Retry to check server state. Any active timer continues.")
+            if st.button("Retry"):st.rerun()
+            if st.button("Return to test list"):
+                st.session_state.pop("pst_pending",None)
+                st.session_state.pst_exam=0
+                st.rerun()
+    else:
+        pst_demo()
     st.stop()
 
 client = genai.Client(api_key=st.secrets["GEMINI_API_KEY"])
